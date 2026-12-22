@@ -196,7 +196,7 @@
                         {% for v in row.cells %}<td class="table-cell-clip" title="{{ v }}">{{ v }}</td>{% endfor %}
                         <td style="white-space:nowrap">
                             <button type="button" class="btn btn-ghost btn-icon btn-sm" data-view-sub="{{ row.id }}" aria-label="View response"><svg class="icon icon-sm"><use href="#i-eye"></use></svg></button>
-                            <button type="button" class="btn btn-danger-ghost btn-icon btn-sm" data-delete-sub="{{ row.id }}" aria-label="Delete response"><svg class="icon icon-sm"><use href="#i-trash"></use></svg></button>
+                            {% if can_delete %}<button type="button" class="btn btn-danger-ghost btn-icon btn-sm" data-delete-sub="{{ row.id }}" aria-label="Delete response"><svg class="icon icon-sm"><use href="#i-trash"></use></svg></button>{% endif %}
                         </td>
                     </tr>
                     {% endfor %}
@@ -217,7 +217,7 @@
             <div>
                 <h2 class="card-title">Collaborators</h2>
                 <p class="muted small">
-                    <strong>Editors</strong> can edit the form's questions and settings, view results and export data.
+                    <strong>Editors</strong> can edit the form's questions and settings, view results, delete individual responses and export data.
                     <strong>Viewers</strong> can view results and export data.
                     Only you, as the owner, can close or delete the form and manage collaborators.
                 </p>

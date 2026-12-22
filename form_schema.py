@@ -13,6 +13,7 @@ A form schema is a JSON document stored in ``Form.schema``::
 Submissions are stored keyed by each field's ``key`` (a unique version of its
 label) so existing exports keep working for older forms.
 """
+import math
 import re
 from datetime import datetime
 
@@ -57,7 +58,7 @@ def _bool(value):
 def _int(value, default=None, lo=None, hi=None):
     try:
         number = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     if lo is not None and number < lo:
         number = lo
@@ -70,9 +71,12 @@ def _num(value):
     if value is None or value == '' or isinstance(value, bool):
         return None
     try:
-        return float(value)
-    except (TypeError, ValueError):
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
         return None
+    # NaN and Infinity are not valid JSON: one such answer would break the
+    # Results page and the Sheets sync for the whole form.
+    return number if math.isfinite(number) else None
 
 
 def _str_list(values, limit=MAX_OPTIONS):
@@ -336,6 +340,8 @@ def _clean_answer(field, value):
     if ftype == 'checkbox':
         if not isinstance(value, list):
             value = [value]
+        if len(value) > MAX_OPTIONS + 1:  # every option plus "Other"
+            return None, 'Too many options.'
         chosen = []
         for item in value:
             text = _str(item, MAX_ANSWER)

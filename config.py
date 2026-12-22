@@ -1,7 +1,19 @@
 import os
 
+DEV_SECRET_KEY = "dev-secret-key"
+
 class Config:
-    SECRET_KEY = os.environ.get("SECRET_KEY", "dev-secret-key")
+    # The default is public, so create_app() refuses it on Toolforge: anyone
+    # could sign a session cookie for any username with it.
+    SECRET_KEY = os.environ.get("SECRET_KEY") or DEV_SECRET_KEY
+    ON_TOOLFORGE = "TOOL_DATA_DIR" in os.environ
+    SESSION_COOKIE_SECURE = ON_TOOLFORGE
+    SESSION_COOKIE_HTTPONLY = True
+    SESSION_COOKIE_SAMESITE = "Lax"
+    # Forms may carry an embedded header image of up to 2 MB, base64-encoded.
+    MAX_CONTENT_LENGTH = 8 * 1024 * 1024
+    MAX_FORM_MEMORY_SIZE = 8 * 1024 * 1024
+
     OWNER_USERNAME = os.environ.get("OWNER_USERNAME", "MdsShakil")
     
     # OAuth configuration

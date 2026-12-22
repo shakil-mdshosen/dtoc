@@ -1,10 +1,44 @@
-from flask import Flask, render_template, session
-from config import Config
+from urllib.parse import urlparse
+
+from flask import Flask, abort, render_template, request, session
+from config import DEV_SECRET_KEY, Config
 from models import db, ensure_schema_upgrades
+
+def reject_cross_site_writes():
+    """CSRF guard: state-changing requests must come from our own pages.
+
+    Browsers send ``Origin`` with every cross-site POST/PATCH/DELETE. This
+    backs up the SameSite session cookie.
+    """
+    if request.method in ('GET', 'HEAD', 'OPTIONS'):
+        return
+    origin = request.headers.get('Origin')
+    if origin is not None:
+        if urlparse(origin).netloc != request.host:
+            abort(403)
+    elif request.headers.get('Sec-Fetch-Site', 'same-origin') not in ('same-origin', 'none'):
+        abort(403)
+
+
+def add_security_headers(response):
+    response.headers.setdefault('X-Content-Type-Options', 'nosniff')
+    response.headers.setdefault('X-Frame-Options', 'DENY')
+    response.headers.setdefault('Referrer-Policy', 'strict-origin-when-cross-origin')
+    # No form-action: "Create Google Sheet" is a POST that redirects to Google.
+    response.headers.setdefault(
+        'Content-Security-Policy',
+        "script-src 'self' 'unsafe-inline'; object-src 'none'; "
+        "base-uri 'self'; frame-ancestors 'none'")
+    return response
+
 
 def create_app(config_class=Config):
     app = Flask(__name__)
     app.config.from_object(config_class)
+    if app.config.get('ON_TOOLFORGE') and app.config.get('SECRET_KEY') in (None, '', DEV_SECRET_KEY):
+        raise RuntimeError('SECRET_KEY is not set. Create it with "toolforge envvars create SECRET_KEY".')
+    app.before_request(reject_cross_site_writes)
+    app.after_request(add_security_headers)
 
     db.init_app(app)
 

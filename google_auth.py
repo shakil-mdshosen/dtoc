@@ -38,6 +38,7 @@ from requests_oauthlib import OAuth2Session
 from auth import safe_next_url
 from export import includes_email
 from form_schema import column_headers
+from wiki_users import same_user
 from forms_api import get_permission, load_data, load_schema, login_required
 from google_sheets import (KIND_AUTH, SCOPES, SHEET_TITLE, SheetsError,
                            build_service, create_spreadsheet,
@@ -105,8 +106,9 @@ def _creator_or_redirect(form):
 
 
 def _account_for(username):
-    return GoogleAccount.query.filter_by(
-        wikimedia_username=username).first()
+    return next((a for a in GoogleAccount.query.filter_by(
+        wikimedia_username=username)
+        if same_user(a.wikimedia_username, username)), None)
 
 
 def _service_for(username):
@@ -267,7 +269,8 @@ def google_callback():
         url_for("forms.dashboard")
     expected_state = session.pop("google_oauth_state", None)
     state = request.args.get("state", "")
-    if not expected_state or not hmac.compare_digest(expected_state, state):
+    if not expected_state or not hmac.compare_digest(
+            expected_state.encode(), state.encode()):
         flash("Google sign-in failed: please try again.", "danger")
         return redirect(return_to)
     if request.args.get("error"):
@@ -330,7 +333,8 @@ def google_callback():
     restarted = 0
     for sync in SheetSync.query.filter_by(
             created_by=username, status="error").all():
-        if (sync.last_error or "").startswith("auth:"):
+        if same_user(sync.created_by, username) and (
+                sync.last_error or "").startswith("auth:"):
             _reactivate(sync)
             restarted += 1
     db.session.add(AuditLog(
@@ -378,8 +382,9 @@ def google_disconnect():
         return redirect(url_for("forms.dashboard"))
     # Revoke succeeded: delete the credential and pause its syncs, in
     # one transaction. Spreadsheets already created stay in Drive.
-    SheetSync.query.filter_by(created_by=username).update(
-        {"status": "disconnected"})
+    for sync in SheetSync.query.filter_by(created_by=username).all():
+        if same_user(sync.created_by, username):
+            sync.status = "disconnected"
     db.session.add(AuditLog(
         action="GOOGLE_DISCONNECT",
         details=f"Google account disconnected by {username}"))
