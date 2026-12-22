@@ -4,8 +4,8 @@ Second, independent OAuth flow (the Wikimedia login in ``auth.py`` is
 unaffected). The Wikimedia username is the DTOC identity; the Google
 account is linked only by that username. No Google profile is fetched
 in v1, so no identity scope is requested and
-``GoogleAccount.google_email`` stays NULL — the two requested scopes
-are exactly ``google_sheets.SCOPES``.
+``GoogleAccount.google_email`` stays NULL — the requested scopes are
+exactly ``google_sheets.SCOPES``.
 
 Security rules, all testable (see tests/test_google_sheets.py):
 - ``state`` is fresh, random, single-use, compared in constant time.
@@ -39,7 +39,7 @@ from auth import safe_next_url
 from export import includes_email
 from form_schema import column_headers
 from forms_api import get_permission, load_data, load_schema, login_required
-from google_sheets import (SCOPES, SHEET_TITLE, SheetsError,
+from google_sheets import (KIND_AUTH, SCOPES, SHEET_TITLE, SheetsError,
                            build_service, create_spreadsheet,
                            credentials_from_refresh_token,
                            revoke_refresh_token, sheet_headers_for,
@@ -48,7 +48,7 @@ from google_tokens import (GoogleTokenKeyError, GoogleTokenUnavailable,
                            decrypt_refresh_token, encrypt_refresh_token,
                            token_key_configured)
 from models import (AuditLog, Form, GoogleAccount, SheetSync, Submission,
-                    SyncQueue, db)
+                    SyncQueue, db, google_needs_reconnect)
 
 google_bp = Blueprint("google", __name__)
 
@@ -126,6 +126,48 @@ def _service_for(username):
     return build_service(creds)
 
 
+def mark_needs_reconnect(username, encrypted_token):
+    """Flag an account whose stored token Google rejected.
+
+    ``encrypted_token`` is the stored value the failed call used. If the
+    owner reconnected in the meantime it no longer matches, nothing is
+    flagged and False is returned, so a new token is never marked dead.
+    """
+    matched = GoogleAccount.query.filter_by(
+        wikimedia_username=username,
+        encrypted_refresh_token=encrypted_token).update(
+            {"needs_reconnect": True}, synchronize_session=False)
+    db.session.commit()
+    return bool(matched)
+
+
+def _requeue(form_id, statuses):
+    """Put a form's queue rows back to a fresh 'pending' (no commit).
+
+    ``created_at`` restarts too: it is what the worker's 7-day queue
+    expiry is measured from.
+    """
+    SyncQueue.query.filter(
+        SyncQueue.form_id == form_id,
+        SyncQueue.status.in_(statuses)).update(
+            {"status": "pending", "attempts": 0, "next_retry_at": None,
+             "last_error": None, "created_at": datetime.utcnow()},
+            synchronize_session=False)
+
+
+def _reactivate(sync):
+    """Restart a stopped sync on its existing spreadsheet (no commit)."""
+    sync.status = "active"
+    sync.last_error = None
+    _requeue(sync.form_id, ("pending", "failed"))
+
+
+def _reconnect_redirect(form):
+    return redirect(url_for(
+        "google.google_connect",
+        next=url_for("forms.view_submissions", form_id=form.id)))
+
+
 def _sync_status_dict(form):
     sync = SheetSync.query.filter_by(form_id=form.id).first()
     account = _account_for(session.get("username"))
@@ -138,6 +180,7 @@ def _sync_status_dict(form):
     return {
         "enabled": google_sync_available(),
         "google_connected": bool(account),
+        "needs_reconnect": google_needs_reconnect(account, sync),
         "is_creator": is_form_creator(form),
         "status": sync.status if sync else "not_connected",
         "spreadsheet_id": sync.spreadsheet_id if sync else None,
@@ -177,6 +220,8 @@ def _enqueue_missing(form, limit=None):
             queued += 1
         elif row.status in ("failed", "skipped"):
             row.status = "pending"
+            row.attempts = 0
+            row.created_at = datetime.utcnow()
             row.next_retry_at = None
             row.last_error = None
             queued += 1
@@ -279,12 +324,25 @@ def google_callback():
         account.encrypted_refresh_token = encrypted
         account.scopes = " ".join(sorted(granted))
         account.google_email = None
+        account.needs_reconnect = False
+    # Restart only what the dead token stopped. Syncs the owner paused, or
+    # whose spreadsheet is gone, stay as they are.
+    restarted = 0
+    for sync in SheetSync.query.filter_by(
+            created_by=username, status="error").all():
+        if (sync.last_error or "").startswith("auth:"):
+            _reactivate(sync)
+            restarted += 1
     db.session.add(AuditLog(
         action="GOOGLE_CONNECT",
         details=f"Google account connected by {username}"))
     db.session.commit()
-    flash("Google account connected. You can now sync a form to a "
-          "Google Sheet.", "success")
+    if restarted:
+        flash(f"Google account reconnected. Sync restarted for {restarted} "
+              "form(s), using the same spreadsheet(s).", "success")
+    else:
+        flash("Google account connected. You can now sync a form to a "
+              "Google Sheet.", "success")
     return redirect(return_to)
 
 
@@ -347,13 +405,16 @@ def sheets_connect(form_id):
     if denied:
         return denied
     account = _account_for(session.get("username"))
-    if not account:
-        return redirect(url_for(
-            "google.google_connect",
-            next=url_for("forms.view_submissions", form_id=form.id)))
+    if not account or account.needs_reconnect:
+        return _reconnect_redirect(form)
+    encrypted_token = account.encrypted_refresh_token
     existing = SheetSync.query.filter_by(form_id=form.id).first()
     if existing and existing.status == "active":
         flash("This form is already synced to a Google Sheet.", "info")
+        return redirect(url_for("forms.view_submissions", form_id=form.id))
+    if existing and existing.status in ("paused", "error"):
+        flash("This form already has a Google Sheet. Resume the sync, or "
+              "disconnect the form before creating a new sheet.", "info")
         return redirect(url_for("forms.view_submissions", form_id=form.id))
     if existing and existing.status == "disconnected":
         db.session.delete(existing)
@@ -368,6 +429,12 @@ def sheets_connect(form_id):
     except SheetsError as exc:
         current_app.logger.warning(
             "google sheets create failed: form=%s kind=%s", form.id, exc.kind)
+        if exc.kind == KIND_AUTH and mark_needs_reconnect(
+                session.get("username"), encrypted_token):
+            flash("Google access has expired or was removed. Please "
+                  "reconnect your Google account.", "warning")
+            return redirect(url_for(
+                "forms.view_submissions", form_id=form.id))
         flash("Could not create the Google Sheet. Please try again.",
               "danger")
         return redirect(url_for("forms.view_submissions", form_id=form.id))
@@ -377,6 +444,9 @@ def sheets_connect(form_id):
         status="active", columns_json=json.dumps(headers),
         created_by=session.get("username"))
     db.session.add(sync)
+    # A new spreadsheet starts empty, so rows already sent to an earlier
+    # one must be sent again.
+    _requeue(form.id, ("pending", "failed", "sent"))
     db.session.commit()
     # Backfill in a bounded batch in this request; the worker's
     # backfill sweep (sync_worker.py) queues the remainder.
@@ -447,8 +517,10 @@ def sheets_resume(form_id):
         return denied
     sync = SheetSync.query.filter_by(form_id=form.id).first()
     if sync and sync.status in ("paused", "error"):
-        sync.status = "active"
-        sync.last_error = None
+        account = _account_for(session.get("username"))
+        if account is None or google_needs_reconnect(account, sync):
+            return _reconnect_redirect(form)
+        _reactivate(sync)
         db.session.add(AuditLog(
             action="SHEET_SYNC_RESUMED",
             details=f"Form {form.id} Google Sheet resumed by "

@@ -38,12 +38,16 @@ Form administrators can export their collected data in three highly structured f
 ### 5. Optional Google Sheets sync
 
 A form creator can optionally sync a form to a Google Sheet, like Google Forms: connect their Google
-account (OAuth 2.0, scopes `spreadsheets` + `drive.file` only), create a spreadsheet from the Results
+account (OAuth 2.0, scope `drive.file` only), create a spreadsheet from the Results
 page, and new responses are copied there within a few minutes by a background worker. Sync is per-form,
 opt-in, and never blocks submitting a form. See the full design in
 [`docs/google-sheets-sync-design.md`](docs/google-sheets-sync-design.md), including the OAuth flow,
-token encryption, privacy notes, and the Google verification step that is still required before the
-feature can be used by the general public.
+token encryption, privacy notes, and Google app verification.
+
+**Publishing status matters:** while the Google Cloud app is External and in *Testing*, Google expires
+every refresh token after 7 days, so each creator has to reconnect weekly. Set it to *In production*
+(Google Auth Platform → Audience), then have existing creators reconnect once to replace their
+7-day tokens.
 
 ---
 

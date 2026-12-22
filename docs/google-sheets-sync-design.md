@@ -571,6 +571,21 @@ PR #19 was **not** merged — its corrections above were applied manually.
   `forms_api.py` also delete the affected `SyncQueue` / `SheetSync`
   rows. The design did not specify this; leaving them would have
   left orphaned queue rows pointing at deleted submissions.
+- **Scope reduced to `drive.file` (2026-12, supersedes the two scopes
+  in §5.2, §10 and §11):** DTOC only touches spreadsheets it created,
+  and the Sheets API accepts `drive.file` for create, get, update and
+  append. `spreadsheets` is a sensitive scope; `drive.file` is not.
+- **Reconnect (2026-12):** an auth failure sets
+  `GoogleAccount.needs_reconnect` and pauses the sync. The Results page
+  then offers "Reconnect Google". A successful reconnect restarts only
+  the syncs that stopped on an auth error, on the same spreadsheet.
+- **Queue of a stopped sync (2026-12):** the worker claims rows of
+  active syncs only, and fails rows that wait 7 days behind a stopped
+  sync, so the janitor is not blocked. Resume and reconnect queue them
+  again with a fresh 7-day window.
+- **Testing mode expires tokens:** an External app in "Testing" gets
+  refresh tokens that expire after 7 days. It must be "In production"
+  for sync to stay connected.
 - **Still to do before live use:** Google Cloud project + OAuth
   client, `toolforge envvars` for the four variables, outbound
   `googleapis.com` check from Toolforge, Google verification

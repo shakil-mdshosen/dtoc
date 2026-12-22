@@ -1,6 +1,7 @@
 from flask import Blueprint, request, jsonify, render_template, redirect, url_for, session, flash, current_app
 from models import (db, Form, Submission, Permission, AuditLog, SheetSync,
-                    SyncQueue, GoogleAccount, enqueue_submission)
+                    SyncQueue, GoogleAccount, enqueue_submission,
+                    google_needs_reconnect)
 import json
 import base64
 import binascii
@@ -264,6 +265,7 @@ def sheets_status_for(form):
         wikimedia_username=(session.get("username") or "")).first()
     return {
         "google_connected": bool(account),
+        "needs_reconnect": google_needs_reconnect(account, sync),
         "status": sync.status if sync else "not_connected",
         "spreadsheet_url": sync.spreadsheet_url if sync else None,
         "last_synced_at": (

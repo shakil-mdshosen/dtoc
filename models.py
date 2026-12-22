@@ -48,6 +48,8 @@ class GoogleAccount(db.Model):
     google_email = db.Column(db.String(255), nullable=True)
     encrypted_refresh_token = db.Column(db.Text, nullable=False)
     scopes = db.Column(db.Text, nullable=False, default='')
+    # True once Google rejects the stored token; cleared by reconnecting.
+    needs_reconnect = db.Column(db.Boolean, nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -71,6 +73,19 @@ class SheetSync(db.Model):
     created_by = db.Column(db.String(255), nullable=False)  # Wikimedia username
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+def google_needs_reconnect(account, sync=None):
+    """True if the owner must go through Google consent again.
+
+    The sync's own auth error is checked as well, so syncs that broke before
+    ``needs_reconnect`` existed also offer the reconnect button.
+    """
+    if account is None:
+        return False
+    return bool(account.needs_reconnect) or bool(
+        sync and sync.status == 'error'
+        and (sync.last_error or '').startswith('auth:'))
 
 
 class SyncQueue(db.Model):
@@ -155,6 +170,8 @@ def ensure_schema_upgrades():
     Verify startup against an existing SQLite/MariaDB database when
     deploying, and only use this helper for nullable columns added later.
     """
-    if 'submission' not in db.inspect(db.engine).get_table_names():
-        return
-    _add_column_if_missing('submission', 'submitted_email', 'VARCHAR(255) NULL')
+    tables = db.inspect(db.engine).get_table_names()
+    if 'submission' in tables:
+        _add_column_if_missing('submission', 'submitted_email', 'VARCHAR(255) NULL')
+    if 'google_account' in tables:
+        _add_column_if_missing('google_account', 'needs_reconnect', 'BOOLEAN NULL')

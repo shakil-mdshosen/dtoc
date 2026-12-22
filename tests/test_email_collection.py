@@ -193,7 +193,7 @@ def test_schema_upgrade_tolerates_column_added_by_another_worker(app, monkeypatc
 
         monkeypatch.setattr(models, '_column_names', stale_then_real)
         models.ensure_schema_upgrades()  # ALTER fails with duplicate column; must not raise
-        assert len(calls) == 2
+        assert calls.count('submission') == 2
         assert 'submitted_email' in real('submission')
 
 

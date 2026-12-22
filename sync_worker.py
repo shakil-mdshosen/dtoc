@@ -15,6 +15,8 @@ The worker never runs in a web request. It:
   (1, 5, 15, 60 minutes; at most 20 attempts over 7 days),
 - pauses a sync on auth / not-found / forbidden failures and keeps
   its queue for 7 days, so no response is lost from DTOC,
+- claims rows of active syncs only, so a stopped form cannot use up the
+  batch, and expires rows of stopped syncs after the same 7 days,
 - logs only counts, form IDs and error kinds — never row contents,
   tokens, or Google error bodies.
 
@@ -31,7 +33,8 @@ from datetime import datetime, timedelta
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from app import create_app
-from google_auth import _service_for, sheet_row_for_submission
+from google_auth import (_account_for, _service_for, mark_needs_reconnect,
+                         sheet_row_for_submission)
 from google_sheets import (KIND_AUTH, KIND_FORBIDDEN, KIND_NOT_FOUND,
                            KIND_QUOTA, KIND_TRANSIENT, SHEET_TITLE,
                            SheetsError, append_rows, get_sheet_titles)
@@ -98,13 +101,33 @@ def backfill_missing(now):
     return created
 
 
+def expire_inactive(now):
+    """Fail rows that waited out the TTL behind a stopped sync.
+
+    Left 'pending' they would block the janitor's 90-day purge for good.
+    Resuming or reconnecting queues them again.
+    """
+    active = db.session.query(SheetSync.form_id).filter(
+        SheetSync.status == "active")
+    expired = SyncQueue.query.filter(
+        SyncQueue.status == "pending",
+        SyncQueue.created_at <= now - timedelta(days=QUEUE_TTL_DAYS),
+        SyncQueue.form_id.not_in(active)).update(
+            {"status": "failed", "last_error": "queue expired"},
+            synchronize_session=False)
+    db.session.commit()
+    return expired
+
+
 def claim_pending(now, limit=MAX_ROWS_PER_RUN):
-    """Atomically claim pending rows. Returns the claimed rows."""
+    """Atomically claim pending rows of active syncs. Returns them."""
     rows = (SyncQueue.query
+            .join(SheetSync, SheetSync.form_id == SyncQueue.form_id)
+            .filter(SheetSync.status == "active")
             .filter(SyncQueue.status == "pending")
             .filter((SyncQueue.next_retry_at.is_(None))
                     | (SyncQueue.next_retry_at <= now))
-            .order_by(SyncQueue.created_at)
+            .order_by(SyncQueue.created_at, SyncQueue.submission_id)
             .limit(limit).all())
     for row in rows:
         row.status = "sending"
@@ -123,6 +146,14 @@ def _pause_sync(sync, kind, message):
     db.session.commit()
 
 
+def _pause_for_auth(sync, encrypted_token, message):
+    """Pause until the owner reconnects, unless they just did."""
+    if encrypted_token and not mark_needs_reconnect(
+            sync.created_by, encrypted_token):
+        return
+    _pause_sync(sync, KIND_AUTH, message)
+
+
 def _fail_rows(rows, kind, message, now):
     """Apply a failure to claimed rows: retry, or expire after the TTL."""
     for row in rows:
@@ -138,18 +169,22 @@ def _fail_rows(rows, kind, message, now):
 
 def _sync_form(form, sync, rows, now):
     """Append one form's claimed rows. Returns (sent, failed)."""
+    account = _account_for(sync.created_by)
+    token = account.encrypted_refresh_token if account else None
     try:
         service = _service_for(sync.created_by)
     except SheetsError as exc:
         _fail_rows(rows, exc.kind, "Google account unavailable", now)
         if exc.kind == KIND_AUTH:
-            _pause_sync(sync, exc.kind, "Google account unavailable")
+            _pause_for_auth(sync, token, "Google account unavailable")
         return 0, len(rows)
     try:
         titles = get_sheet_titles(service, sync.spreadsheet_id)
     except SheetsError as exc:
         _fail_rows(rows, exc.kind, "Could not read spreadsheet", now)
-        if exc.kind in (KIND_AUTH, KIND_NOT_FOUND, KIND_FORBIDDEN):
+        if exc.kind == KIND_AUTH:
+            _pause_for_auth(sync, token, "Could not read spreadsheet")
+        elif exc.kind in (KIND_NOT_FOUND, KIND_FORBIDDEN):
             _pause_sync(sync, exc.kind, "Could not read spreadsheet")
         return 0, len(rows)
     if SHEET_TITLE not in titles:
@@ -175,7 +210,7 @@ def _sync_form(form, sync, rows, now):
         _fail_rows([r for r, _ in built], exc.kind,
                    "Google Sheets append failed", now)
         if exc.kind == KIND_AUTH:
-            _pause_sync(sync, exc.kind, "Google Sheets append failed")
+            _pause_for_auth(sync, token, "Google Sheets append failed")
         elif exc.kind in (KIND_NOT_FOUND, KIND_FORBIDDEN):
             # One sheet deleted / access removed must not mark the
             # whole Google account disconnected (Copilot review).
@@ -203,6 +238,7 @@ def run_sync_worker(app=None):
             return {"reclaimed": 0, "backfilled": 0, "sent": 0, "failed": 0}
         now = datetime.utcnow()
         reclaimed = reclaim_stale_sending(now)
+        expire_inactive(now)
         backfilled = backfill_missing(now)
         claimed = claim_pending(now)
         sent = failed = 0
@@ -216,6 +252,7 @@ def run_sync_worker(app=None):
             if form is None or sync is None or sync.status != "active":
                 for row in rows:
                     row.status = "pending"
+                    row.attempts -= 1  # never tried
                     row.last_error = "sync not active"
                 db.session.commit()
                 failed += len(rows)
