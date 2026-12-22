@@ -31,6 +31,16 @@ def normalize_username(name):
     return name[:1].upper() + name[1:] if name else ''
 
 
+def same_user(a, b):
+    """True if two names are the same Wikimedia account.
+
+    Compare in Python, not only in SQL: MariaDB's default collation treats
+    "Jose", "jose" and "José" as equal, but they are different accounts.
+    """
+    a, b = normalize_username(a), normalize_username(b)
+    return bool(a) and a == b
+
+
 def _api(params):
     key = tuple(sorted(params.items()))
     hit = _cache.get(key)

@@ -27,6 +27,9 @@ DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
 SCOPES = [DRIVE_FILE_SCOPE]
 
 SHEET_TITLE = "Responses"
+# RAW everywhere below: with USER_ENTERED an answer such as =IMPORTXML(...)
+# would run as a formula in the form owner's spreadsheet.
+MAX_CELL = 50000  # Google rejects the whole batch if one cell is longer
 USER_AGENT = "dtoc-toolforge/1.0 (https://dtoc.toolforge.org)"
 REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 
@@ -177,7 +180,8 @@ def sheet_row(submission, data, headers, with_email):
     row = meta_row(submission, with_email)
     question_headers = headers[len(meta_headers(with_email)):]
     row.extend(format_value(data.get(h, "")) for h in question_headers)
-    return ["" if v is None else v for v in row]
+    return ["" if v is None else v[:MAX_CELL] if isinstance(v, str) else v
+            for v in row]
 
 
 def create_spreadsheet(service, title):
@@ -228,7 +232,7 @@ def write_headers(service, spreadsheet_id, sheet_title, headers):
         service.spreadsheets().values().update(
             spreadsheetId=spreadsheet_id,
             range=f"{sheet_title}!A1",
-            valueInputOption="USER_ENTERED",
+            valueInputOption="RAW",
             body={"values": [headers]},
         ).execute()
     except HttpError as exc:
@@ -254,7 +258,7 @@ def append_rows(service, spreadsheet_id, sheet_title, rows):
         result = service.spreadsheets().values().append(
             spreadsheetId=spreadsheet_id,
             range=f"{sheet_title}!A1",
-            valueInputOption="USER_ENTERED",
+            valueInputOption="RAW",
             insertDataOption="INSERT_ROWS",
             body={"values": rows},
         ).execute()

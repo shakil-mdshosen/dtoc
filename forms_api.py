@@ -12,7 +12,7 @@ from html.parser import HTMLParser
 from urllib.parse import urlparse
 from datetime import datetime
 
-from wiki_users import LookupUnavailable, normalize_username, search_users, user_exists
+from wiki_users import LookupUnavailable, normalize_username, same_user, search_users, user_exists
 from form_schema import (
     prepare_schema, validate_submission, sanitize_fields, sanitize_settings,
     summarize, column_headers, format_value, input_fields,
@@ -169,7 +169,8 @@ def load_schema(form):
 
 def load_data(submission):
     try:
-        data = json.loads(submission.data)
+        # Older rows may hold NaN/Infinity, which is not valid JSON for browsers.
+        data = json.loads(submission.data, parse_constant=str)
     except (TypeError, ValueError):
         return {}
     if isinstance(data, dict) and isinstance(data.get('data'), dict):
@@ -181,7 +182,7 @@ def get_permission(form_id, admin=False):
     query = Permission.query.filter_by(form_id=form_id, username=session.get('username'))
     if admin:
         query = query.filter_by(role='admin')
-    return query.first()
+    return next((p for p in query if same_user(p.username, session.get('username'))), None)
 
 
 def can_manage(form, admin=False):
@@ -225,8 +226,10 @@ def availability(form, schema):
     limit = settings.get('response_limit')
     if limit and Submission.query.filter_by(form_id=form.id).count() >= limit:
         return 'limit'
-    if settings.get('one_response_per_user') and Submission.query.filter_by(
-            form_id=form.id, submitted_by=session.get('username')).first():
+    if settings.get('one_response_per_user') and any(
+            same_user(name, session.get('username')) for (name,) in
+            db.session.query(Submission.submitted_by).filter_by(
+                form_id=form.id, submitted_by=session.get('username'))):
         return 'responded'
     if settings.get('collect_email') and not session.get('email'):
         return 'email_required'
@@ -238,9 +241,8 @@ def escape_like_pattern(value):
 
 
 def is_owner_user(username):
-    owner_username = (current_app.config.get('OWNER_USERNAME') or '').strip()
-    current_user = (username or '').strip()
-    return bool(owner_username) and current_user.casefold() == owner_username.casefold()
+    # Case matters: "Mdsshakil" and "MdsShakil" are different accounts.
+    return same_user(username, current_app.config.get('OWNER_USERNAME'))
 
 
 def sheets_status_for(form):
@@ -261,8 +263,9 @@ def sheets_status_for(form):
     # The template gates the Connect/Disconnect Google buttons on this;
     # it must come from the same dict the template receives, not from
     # google_auth._sync_status_dict (used only by the JSON status route).
-    account = GoogleAccount.query.filter_by(
-        wikimedia_username=(session.get("username") or "")).first()
+    username = session.get("username") or ""
+    account = next((a for a in GoogleAccount.query.filter_by(
+        wikimedia_username=username) if same_user(a.wikimedia_username, username)), None)
     return {
         "google_connected": bool(account),
         "needs_reconnect": google_needs_reconnect(account, sync),
@@ -483,7 +486,8 @@ def _response_counts(form_ids):
 @forms_bp.route('/dashboard')
 @login_required
 def dashboard():
-    perms = Permission.query.filter_by(username=session['username']).all()
+    perms = [p for p in Permission.query.filter_by(username=session['username'])
+             if same_user(p.username, session['username'])]
     roles = {p.form_id: p.role for p in perms}
     forms = (Form.query.filter(Form.id.in_(list(roles))).order_by(Form.created_at.desc()).all()
              if roles else [])
@@ -580,7 +584,7 @@ def close_form(form_id):
     db.session.commit()
 
     flash("Form closed. Data will be retained for 90 days.", "info")
-    return redirect(request.referrer or url_for('forms.dashboard'))
+    return redirect(_referrer_path() or url_for('forms.dashboard'))
 
 
 @forms_bp.route('/form/<int:form_id>/reopen', methods=['POST'])
@@ -603,7 +607,7 @@ def reopen_form(form_id):
     db.session.commit()
 
     flash("Form successfully reopened.", "success")
-    return redirect(request.referrer or url_for('forms.dashboard'))
+    return redirect(_referrer_path() or url_for('forms.dashboard'))
 
 
 @forms_bp.route('/form/<int:form_id>/duplicate', methods=['POST'])
@@ -683,6 +687,7 @@ def view_submissions(form_id):
         headers=headers, rows=rows, summary=summarize(schema, datas),
         daily=sorted(daily.items())[-30:], question_count=len(input_fields(schema)),
         is_admin=is_admin, collaborators=collaborators,
+        can_delete=perm.role in ('admin', 'editor'),
         can_edit=can_edit(form), role=perm.role, role_labels=ROLE_LABELS,
         show_email=bool(schema['settings'].get('collect_email') or any(s.submitted_email for s in submissions)),
         sheets_status=sheets_status_for(form),
@@ -693,8 +698,9 @@ def view_submissions(form_id):
 @forms_bp.route('/api/form/<int:form_id>/submission/<int:sub_id>', methods=['DELETE'])
 @login_required
 def delete_submission(form_id, sub_id):
-    if not get_permission(form_id):
-        return jsonify({"error": "Unauthorized"}), 403
+    perm = get_permission(form_id)
+    if not perm or perm.role not in ('admin', 'editor'):
+        return jsonify({"error": "Only the form's owner and editors can delete responses"}), 403
 
     sub = Submission.query.get_or_404(sub_id)
     if sub.form_id != form_id:
@@ -721,12 +727,8 @@ def _json_object():
 
 def _find_collaborator(form_id, username):
     """Permission for ``username`` on a form, also matching names stored before normalisation."""
-    perm = Permission.query.filter_by(form_id=form_id, username=username).first()
-    if perm:
-        return perm
-    wanted = normalize_username(username)
     return next((p for p in Permission.query.filter_by(form_id=form_id)
-                 if normalize_username(p.username) == wanted), None)
+                 if same_user(p.username, username)), None)
 
 
 @forms_bp.route('/api/users/search')

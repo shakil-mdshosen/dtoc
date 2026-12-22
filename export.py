@@ -1,21 +1,44 @@
 from flask import Blueprint, session, redirect, url_for, flash, Response
-from models import db, Form, Submission, Permission, AuditLog
+from models import db, Form, Submission, AuditLog
 import json
 import csv
+import re
 from io import StringIO, BytesIO
-from forms_api import login_required, load_schema, load_data
+from forms_api import get_permission, login_required, load_schema, load_data
 from form_schema import column_headers, format_value
 import openpyxl
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Font, PatternFill, Alignment
 
 export_bp = Blueprint('export', __name__)
 
 
+PLAIN_NUMBER = re.compile(r'^[+-][\d\s().-]+$')
+
+
+def csv_safe(value):
+    """Stop spreadsheet apps running an answer as a formula (CSV injection).
+
+    Phone numbers such as +880 1711-000000 are left as they are.
+    """
+    if isinstance(value, str) and value[:1] in ('=', '+', '-', '@', '\t', '\r') \
+            and not PLAIN_NUMBER.match(value):
+        return "'" + value
+    return value
+
+
+def _append_text_row(ws, row):
+    """Append a row to a worksheet, never as formulas."""
+    ws.append([ILLEGAL_CHARACTERS_RE.sub('', v) if isinstance(v, str) else v for v in row])
+    for cell in ws[ws.max_row]:
+        if cell.data_type == 'f':
+            cell.data_type = 's'
+
+
 def _load_export(form_id, action, label):
     """Shared permission check, audit logging and data loading for exports."""
     form = Form.query.get_or_404(form_id)
-    perm = Permission.query.filter_by(form_id=form.id, username=session['username']).first()
-    if not perm:
+    if not get_permission(form.id):
         return form, None
     submissions = Submission.query.filter_by(form_id=form.id).order_by(Submission.submitted_at).all()
     db.session.add(AuditLog(action=action, details=f"Form {form.id} exported{label} by {session['username']}"))
@@ -60,11 +83,11 @@ def export_csv(form_id):
     if not submissions:
         cw.writerow(["No submissions found."])
     else:
-        cw.writerow(_meta_headers(with_email) + headers)
+        cw.writerow([csv_safe(h) for h in _meta_headers(with_email) + headers])
         for sub, data in zip(submissions, datas):
             row = _meta_row(sub, with_email)
             row.extend(format_value(data.get(h, '')) for h in headers)
-            cw.writerow(row)
+            cw.writerow([csv_safe(v) for v in row])
 
     return Response(
         si.getvalue(),
@@ -117,8 +140,8 @@ def export_excel(form_id):
         ws.append(["No submissions found."])
     else:
         all_headers = _meta_headers(with_email) + field_headers
-        for col_idx, header in enumerate(all_headers, start=1):
-            cell = ws.cell(row=1, column=col_idx, value=header)
+        _append_text_row(ws, all_headers)
+        for cell in ws[1]:
             cell.font = header_font
             cell.fill = header_fill
             cell.alignment = center
@@ -129,7 +152,7 @@ def export_excel(form_id):
         for sub, data in zip(submissions, datas):
             row = _meta_row(sub, with_email)
             row.extend(format_value(data.get(h, '')) for h in field_headers)
-            ws.append(row)
+            _append_text_row(ws, row)
 
         # Auto-fit column widths (materialise the column into a list to avoid double-iteration)
         for col in ws.columns:

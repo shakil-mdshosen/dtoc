@@ -26,7 +26,7 @@ The **DTOC (Data Retention & Form Collection)** tool is a modernized, mobile-res
 - Dashboard with response counts, search, status filters, share links, duplicate and delete.
 
 ### 3. Collaboration & Access Control
-- **Collaborator roles:** Form owners can add other Wikimedia users as **Editors** (edit the form's questions and settings, view results, export) or **Viewers** (view results, export), switch a collaborator between roles, or remove them. Only the owner can close/delete the form and manage collaborators. While typing a username, suggestions are fetched from Meta-Wiki's global account list, and the account is checked to exist before access is granted.
+- **Collaborator roles:** Form owners can add other Wikimedia users as **Editors** (edit the form's questions and settings, view results, delete individual responses, export) or **Viewers** (view results, export), switch a collaborator between roles, or remove them. Only the owner can close/delete the form and manage collaborators. While typing a username, suggestions are fetched from Meta-Wiki's global account list, and the account is checked to exist before access is granted.
 - **Superuser Owner Dashboard:** The system supports a global `OWNER_USERNAME`. The designated owner has access to a centralized dashboard (`/owner/dashboard`) to monitor all forms across the entire Toolforge instance, view response counts, and filter by creator or status.
 
 ### 4. Comprehensive Data Export
@@ -66,6 +66,7 @@ For the application to function correctly on Toolforge, the following environmen
 
 | Variable Name | Description |
 | :--- | :--- |
+| `SECRET_KEY` | **Required.** Long random value that signs login sessions. The tool refuses to start on Toolforge without it. Generate one with `python3 -c "import secrets; print(secrets.token_hex(32))"`. Changing it logs everyone out. |
 | `WIKI_CLIENT_ID` | The OAuth Consumer Key from Meta-Wiki. |
 | `WIKI_CLIENT_SECRET` | The OAuth Consumer Secret from Meta-Wiki. |
 | `OWNER_USERNAME` | (Optional) The exact Wikimedia username of the superuser who has access to the `/owner/dashboard`. |
