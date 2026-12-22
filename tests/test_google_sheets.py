@@ -208,7 +208,7 @@ def test_oauth_callback_missing_scope_stores_nothing(client, app):
     login(client)
     fake = _FakeTokenResponse({
         "access_token": "at-1", "refresh_token": "rt-1",
-        "scope": "https://www.googleapis.com/auth/spreadsheets"})
+        "scope": "https://www.googleapis.com/auth/userinfo.email"})
     with mock.patch("google_auth.requests.post", return_value=fake):
         _callback(client)
     with app.app_context():
@@ -219,7 +219,7 @@ def test_oauth_callback_success_stores_encrypted_account(client, app):
     login(client)
     fake = _FakeTokenResponse({
         "access_token": "at-1", "refresh_token": "rt-1",
-        "scope": "https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive.file"})
+        "scope": "https://www.googleapis.com/auth/drive.file"})
     with mock.patch("google_auth.requests.post", return_value=fake):
         resp = _callback(client)
     assert resp.status_code == 302
@@ -232,8 +232,7 @@ def test_oauth_callback_success_stores_encrypted_account(client, app):
         assert account.encrypted_refresh_token != "rt-1"
         assert decrypt_refresh_token(
             account.encrypted_refresh_token, TOKEN_KEY) == "rt-1"
-        assert "spreadsheets" in account.scopes
-        assert "drive.file" in account.scopes
+        assert account.scopes == "https://www.googleapis.com/auth/drive.file"
 
 
 # --- headers / rows match export --------------------------------------------

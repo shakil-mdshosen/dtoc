@@ -49,7 +49,13 @@
         </p>
         <p class="hint">Responses are copied to the sheet within a few minutes of submission. Sync is optional and per-form; disconnecting stops future copies but does not delete the spreadsheet.</p>
         {% if sheets_status.is_creator %}
+        {% if sheets_status.needs_reconnect %}
+        <p><strong>Google access has expired or was removed.</strong> Reconnect your Google account to continue syncing to the same spreadsheet. New responses are still being saved in DTOC.</p>
+        {% endif %}
         <div class="row row-wrap" style="gap:8px">
+            {% if sheets_status.needs_reconnect %}
+            <a class="btn btn-primary btn-sm" href="{{ url_for('google.google_connect', next=url_for('forms.view_submissions', form_id=form.id)) }}">Reconnect Google</a>
+            {% endif %}
             {% if sheets_status.status == 'not_connected' %}
             <form action="{{ url_for('google.sheets_connect', form_id=form.id) }}" method="POST"><button class="btn btn-primary btn-sm" type="submit">Create Google Sheet and sync</button></form>
             {% if not sheets_status.google_connected %}
@@ -60,7 +66,9 @@
             <form action="{{ url_for('google.sheets_pause', form_id=form.id) }}" method="POST"><button class="btn btn-ghost btn-sm" type="submit">Pause</button></form>
             <form action="{{ url_for('google.sheets_disconnect', form_id=form.id) }}" method="POST"><button class="btn btn-ghost btn-sm" type="submit">Disconnect this form</button></form>
             {% elif sheets_status.status in ['paused', 'error'] %}
+            {% if not sheets_status.needs_reconnect %}
             <form action="{{ url_for('google.sheets_resume', form_id=form.id) }}" method="POST"><button class="btn btn-primary btn-sm" type="submit">Resume sync</button></form>
+            {% endif %}
             <form action="{{ url_for('google.sheets_disconnect', form_id=form.id) }}" method="POST"><button class="btn btn-ghost btn-sm" type="submit">Disconnect this form</button></form>
             {% elif sheets_status.status == 'disconnected' %}
             <form action="{{ url_for('google.sheets_connect', form_id=form.id) }}" method="POST"><button class="btn btn-primary btn-sm" type="submit">Create a new Google Sheet</button></form>

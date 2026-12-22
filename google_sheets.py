@@ -12,16 +12,19 @@ them, so the app still imports and starts when the Google packages
 are not installed and sync is disabled.
 """
 
+import json
+
 import requests
 
 from form_schema import column_headers, format_value
 
-SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets"
 DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
-# Exactly these two scopes. No identity/profile scope is requested in
-# v1: the implementation does not fetch a Google profile, and
+# drive.file alone covers every Sheets call made here, because DTOC only
+# touches spreadsheets it created. It is a non-sensitive scope, unlike
+# ``spreadsheets``. No identity/profile scope is requested in v1: the
+# implementation does not fetch a Google profile, and
 # GoogleAccount.google_email stays NULL (see google_auth.py).
-SCOPES = [SHEETS_SCOPE, DRIVE_FILE_SCOPE]
+SCOPES = [DRIVE_FILE_SCOPE]
 
 SHEET_TITLE = "Responses"
 USER_AGENT = "dtoc-toolforge/1.0 (https://dtoc.toolforge.org)"
@@ -31,7 +34,7 @@ REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 KIND_AUTH = "auth"            # 401 / invalid_grant: token revoked or expired
 KIND_NOT_FOUND = "not_found"  # 404: spreadsheet or tab deleted
 KIND_FORBIDDEN = "forbidden"  # 403: access removed
-KIND_QUOTA = "quota"          # 429: quota exceeded
+KIND_QUOTA = "quota"          # 429, or 403 with a rate-limit reason
 KIND_TRANSIENT = "transient"  # 5xx / timeout: retry with backoff
 KIND_CONFIG = "config"        # Google libs / credentials not configured
 
@@ -56,11 +59,30 @@ def _classify_status(status):
     return KIND_TRANSIENT
 
 
+_QUOTA_REASONS = {
+    "ratelimitexceeded", "userratelimitexceeded", "quotaexceeded",
+    "dailylimitexceeded", "rate_limit_exceeded", "resource_exhausted"}
+
+
+def _is_quota_error(exc):
+    """True if a 403 body gives a rate-limit reason, not lost access."""
+    try:
+        error = json.loads(getattr(exc, "content", b"") or b"{}")["error"]
+        reasons = [error.get("status")]
+        for item in (error.get("errors") or []) + (error.get("details") or []):
+            reasons.append(item.get("reason"))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+    return any(str(r).lower() in _QUOTA_REASONS for r in reasons if r)
+
+
 def _wrap_http_error(exc):
     """Translate a googleapiclient HttpError (or similar) to SheetsError."""
     status = getattr(getattr(exc, "resp", None), "status", None)
     if status is None:
         status = getattr(exc, "status", None)
+    if status == 403 and _is_quota_error(exc):
+        return SheetsError(KIND_QUOTA, "Google Sheets request failed")
     return SheetsError(_classify_status(status), "Google Sheets request failed")
 
 
@@ -79,6 +101,9 @@ def credentials_from_refresh_token(refresh_token, client_id, client_secret):
 
     Raises SheetsError(auth) on invalid_grant, SheetsError(transient)
     on other refresh failures. The caller must never log the token.
+
+    No ``scopes`` are passed, so Google returns everything the user
+    granted. Accounts connected with an older scope list keep working.
     """
     try:
         from google.oauth2.credentials import Credentials
@@ -90,7 +115,7 @@ def credentials_from_refresh_token(refresh_token, client_id, client_secret):
     creds = Credentials(
         token=None, refresh_token=refresh_token, token_uri=(
             "https://oauth2.googleapis.com/token"),
-        client_id=client_id, client_secret=client_secret, scopes=SCOPES)
+        client_id=client_id, client_secret=client_secret)
     try:
         creds.refresh(Request())
     except RefreshError as exc:
